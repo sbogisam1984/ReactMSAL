@@ -1,0 +1,300 @@
+name: CI/CD for Dev Branch and Release Branch Creation
+
+# This workflow defines a CI/CD pipeline following a Gitflow-like model.
+# It includes automated steps for development and testing,
+# and manual triggers for promoting code through environments,
+# simulating manual testing gates, now with explicit release branches.
+
+on:
+  push:
+    branches:
+      - dev # Trigger CI/CD when changes are pushed to the 'dev' branch
+    paths:
+      - 'UWWorkbenchAPI/**'
+      - 'UWWorkbenchBusinessLayer/**'
+      - 'UWWorkBenchIntegrationLayer/**'    
+      - 'uwworkbench/**'
+
+  pull_request:
+    branches:
+      - dev # Trigger CI/CD on pull requests targeting the 'dev' branch
+    paths:
+      - 'UWWorkbenchAPI/**'
+      - 'UWWorkbenchBusinessLayer/**'
+      - 'UWWorkBenchIntegrationLayer/**'    
+      - 'uwworkbench/**'
+
+  workflow_dispatch:
+    # Allows manual triggering of this workflow from the GitHub Actions UI.
+    # This is used for promoting code or creating release branches after manual testing.
+    inputs:
+      action_type:
+        description: "Choose action: merge or create_release_branch"
+        required: true
+        default: "merge"
+        type: choice
+        options:
+          - merge
+          - create_release_branch
+
+      # Inputs for 'merge' action_type
+      source_branch:
+        description: "Source branch to merge (e.g., dev, test, release/v1.0.0)"
+        required: false # Required only if action_type is 'merge'
+        default: "dev"
+      target_branch:
+        description: "Target branch for merge (e.g., test, main, dev)"
+        required: false # Required only if action_type is 'merge'
+        default: "test"
+      merge_message:
+        description: "Custom merge commit message"
+        required: false
+        default: "Automated merge via CI/CD pipeline [skip ci]"
+
+      # Inputs for 'create_release_branch' action_type
+      release_version:
+        description: "Version for the new release branch (e.g., 1.0.0)"
+        required: false # Required only if action_type is 'create_release_branch'
+      base_branch_for_release:
+        description: "Base branch to create the release branch from (usually dev)"
+        required: false # Required only if action_type is 'create_release_branch'
+        default: "dev"
+      release_branch_name:
+        description: "Name for the new release branch (e.g., release/v1.0.0)"
+        required: false # Required only if action_type is 'create_release_branch'
+
+jobs:
+    ci_on_dev_ui: # CI for UI on dev branch for push or pull only
+      if: (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/dev'
+      runs-on: windows-latest
+      steps:
+        - name: Checkout code
+          uses: actions/checkout@v2
+
+        - name: Setup Node.js
+          uses: actions/setup-node@v2
+          with:
+            node-version: "22.x"
+
+        - name: Install dependencies
+          run: npm install
+          working-directory: uwworkbench
+
+        # - name: Run unit tests
+        #   run: use jasmine or  etc.
+
+        - name: Build
+          run: npm run build
+          working-directory: uwworkbench
+
+        # - name: Lint code
+        #   run: npm run lint # Optional: Add linting checks
+
+        - name: Notify CI on Dev Success
+          if: success()
+          run: echo "CI on 'dev' branch completed successfully. Ready for merge to 'test' or release branch creation."
+
+    ci_on_dev_api: # CI for API on dev branch for push or pull only
+      if: ((github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/dev')
+      # Only run if API files are changed
+      runs-on: windows-latest
+      steps:
+        - name: Checkout code
+          uses: actions/checkout@v2
+
+        - name: Setup .NET
+          uses: actions/setup-dotnet@v3
+          with:
+            dotnet-version: "8.0.x"
+
+        - name: Restore dependencies
+          run: dotnet restore UWWorkbenchAPI/UWWorkbenchAPI.csproj
+
+        - name: Build
+          run: dotnet build UWWorkbenchAPI/UWWorkbenchAPI.csproj --configuration Release --no-restore
+
+        - name: Test
+          run: dotnet test UWWorkbenchAPI/UWWorkbenchAPI.csproj --no-restore --verbosity normal
+
+        - name: Notify CI on Dev Success
+          if: success()
+          run: echo "CI on 'dev' branch completed successfully. Ready for merge to 'test' or release branch creation."
+
+        - name: Notify CI on Dev Failure
+          if: failure()
+          run: echo "CI on 'dev' branch failed. Please review logs."
+
+    cd_on_dev_ui: # CD to dev environment on pull request to dev branch & CI on dev UI should be successful
+      needs: [ci_on_dev_ui] # Ensure CI on dev UI is successful before deploying
+      if: (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'push') 
+      runs-on: NIPWindows
+      
+      env:
+        VITE_API_BASE_URL: ""
+        VITE_UI_URL: ""
+        VITE_AUTHORITY: ""
+        VITE_CLIENT_ID: ""
+
+      permissions:
+          id-token: write
+          contents: read
+
+      steps:
+      - name: Checkout code
+        uses: actions/checkout@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v2
+        with:
+          node-version: '22.x'
+
+      - name: Debug Directory Structure
+        run: |
+          echo "Listing current directory:"
+          pwd
+          echo "Listing contents of the current directory (Windows-compatible):"
+          dir
+          echo "Listing contents of the uwworkbench directory:"
+          dir uwworkbench  
+      
+      - name: Install dependencies
+        run: npm install
+        working-directory: uwworkbench
+
+      - name: Build
+        run: npm run build
+        working-directory: uwworkbench
+        
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: uwworkbenchartifact
+          path: uwworkbench/dist
+
+      - name: Azure CLI Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: uwworkbenchartifact
+
+      - name: Deploy to Azure Web App
+        uses: azure/webapps-deploy@v2
+        with:
+          app-name: nip-uww-dev-eus
+          slot-name: production
+          package: .
+
+      - name: Notify Production Deployment Success
+        if: success()
+        run: echo "Deployment to Production Environment successful."
+
+      - name: Notify Production Deployment Failure
+        if: failure()
+        run: echo "Deployment to Production Environment failed. Critical manual intervention required!"
+
+
+    cd_on_dev_api: # CD to dev environment on pull request to dev branch & CI on dev API should be successful
+      needs: [ci_on_dev_api] # Ensure CI on dev API is successful before deploying
+      if: (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')
+      runs-on: NIPWindows
+      
+      env:
+        VITE_API_BASE_URL: ""
+
+      permissions:
+          id-token: write
+          contents: read
+
+      steps:
+      - name: Checkout code
+        uses: actions/checkout@v2
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v3
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore UWWorkbenchAPI/UWWorkbenchAPI.csproj
+
+      - name: Build
+        run: dotnet build UWWorkbenchAPI/UWWorkbenchAPI.csproj --configuration Release --no-restore
+
+      - name: Publish
+        run: dotnet publish UWWorkbenchAPI/UWWorkbenchAPI.csproj --configuration Release --output ./publish --no-restore
+
+      - name: Azure CLI Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy to Azure Web App
+        uses: azure/webapps-deploy@v2
+        with:
+          app-name: nip-uwwapi-dev-eus
+          slot-name: production
+          package: ./publish
+
+      - name: Notify Test Deployment Success
+        if: success()
+        run: echo "Deployment to Dev Environment successful."
+
+      - name: Notify Test Deployment Failure
+        if: failure()
+        run: echo "Deployment to Dev Environment failed. Manual intervention required."
+      
+     
+     
+    create_release_branch: # create release branch from dev
+      needs: [ci_on_dev_ui, ci_on_dev_api] # Ensure CI on dev is successful before creating release branch
+      if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || github.event_name == 'push'
+      runs-on: windows-latest
+      permissions:
+        contents: write # Grant write permissions for pushing new branch
+
+      steps:
+        - name: Checkout base branch dev
+          uses: actions/checkout@v4
+          with:
+            ref: dev
+            fetch-depth: 0
+            token:   # Use  GITHUB TOKEN for pushing
+
+        - name: Configure Git user
+          run: |
+            git config user.name "GitHub Actions Bot"
+            git config user.email "actions@github.com"
+
+        - name: Create and push new release branch
+          id: create_release_branch
+          run: |
+
+            $env:DATE = Get-Date -Format 'yyyy-MM-dd-HHmmss'
+            $VERSION = "${{ github.event.inputs.release_version }}" 
+            if (-not $VERSION) {
+              echo "Release version not provided. Using current date as version."
+              $VERSION = "unknown"                
+            }
+
+            $RELEASE_BRANCH_NAME = "release/version-$VERSION-$env:DATE"
+            $BASE_BRANCH = "dev"
+
+            echo "Creating release branch '$RELEASE_BRANCH_NAME' from '$BASE_BRANCH'..."
+            git checkout -b "$RELEASE_BRANCH_NAME" "$BASE_BRANCH"
+            git push origin "$RELEASE_BRANCH_NAME"
+            echo "Release branch '$RELEASE_BRANCH_NAME' created and pushed successfully."
+            echo "release_branch_name=$RELEASE_BRANCH_NAME" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          shell: pwsh
+          env:
+             GITHUB TOKEN:  
+
+        - name: Notify on release branch creation
+          run: echo "Release branch '${{ steps.create_release_branch.outputs.release_branch_name }}' created successfully."
