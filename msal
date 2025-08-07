@@ -1,0 +1,71 @@
+import { InteractionStatus } from "@azure/msal-browser";
+import { useMsal } from "@azure/msal-react";
+import { useEffect } from "react";
+
+export const useAuth = () => {
+  const { instance, accounts, inProgress } = useMsal();
+  const isLoading = inProgress !== InteractionStatus.None; // Track MSAL loading state
+
+  useEffect(() => {
+    if (accounts.length > 0 && !instance.getActiveAccount()) {
+      instance.setActiveAccount(accounts[0]);
+    }
+  }, [accounts, instance]);
+
+  const login = async () => {    
+    const scopes = ["openid", "profile", "email","api://2e589ebf-6f04-4657-9df9-472bd9fbe625/UWW_User"];
+    try {
+      console.log("Attempting to login with scopes:", scopes);
+      await instance.loginRedirect({
+        scopes: scopes,
+      });
+    } catch (error) {
+      console.error("Login failed", error);
+    }
+  };
+
+  const logout = () => {
+    // Call MSAL logout
+    instance.logoutRedirect();
+  };
+
+  const isLogged = () => instance.getActiveAccount(); // Returns true if user exists
+
+  // Acquire access token using SSO
+  const accessToken = async () => {
+    try {
+      const account = instance.getActiveAccount();
+      if (!account) {
+        return null; // No active account found
+      }
+      // Attempt to acquire token silently
+      const response = await instance.acquireTokenSilent({
+        account: account,
+        scopes: ["openid", "profile", "email","api://   /UWW_User"],
+      });
+
+      return response.accessToken;
+    } catch (error) {
+      // fallback to interactive if silent fails
+      try {
+        await instance.acquireTokenRedirect({
+          scopes: ["openid", "profile", "email","api://2e589ebf-6f04-4657-9df9-472bd9fbe625/UWW_User"],
+        });
+        // No access token returned here; will be handled after redirect
+        return null;
+      } catch (err) {
+        console.error("Failed to acquire access token", err);
+        throw err;
+      }
+    }
+  };
+
+  return { login, logout, user: instance.getActiveAccount(), isLogged, isLoading
+    , accessToken
+  };
+};
+
+
+
+
+export type AuthContext = ReturnType<typeof useAuth>;
